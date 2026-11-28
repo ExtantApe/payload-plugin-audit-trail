@@ -37,12 +37,16 @@ A tamper-evident audit trail for Payload: who changed which fields of which reco
 
 **On its own:** it needs MongoDB with transactions or Postgres (or `onWriteError: 'log'`), the collections you list, and a users collection for actors. With no other plugin, `via` stays empty and entries come from collection changes and your own `recordEvent` calls.
 
+**Needs:** Payload `^3.80.0` as a peer dependency. No other EXTANT APE plugin is required.
+
 **Works with:**
 - **Hats, Masq and Guardians:** your `via` resolver can use `hatsStateOf(req)`, `masqueraderOf(req)` and `viaGuardian(req)`, so an entry says how a change was made.
 - **Age Gate, MFA, Hats and Guardians:** pass their `onEvent` through `fromPluginEvent`, and name their events in `actions`.
 - **Masq:** its `onStart` and `onStop` can call `recordEvent` with a `masquerade` action.
 
 The plugin imports none of them. The site connects them in its own config.
+
+**Color Theory:** none needed. It has no screens of its own, and its collections use Payload's standard admin, which takes Color Theory's admin colors when its `applyToAdmin` option is on.
 
 **Family:** It's part of the **Compliance** family (a working draft): plugins designed to sit together for records you can stand behind. The other member, Encrypted Fields, isn't built yet.
 
