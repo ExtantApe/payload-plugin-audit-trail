@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-07)
 
-- An entry written in a transaction of its own (an event recorded on a request that had none, such as a read audit) no longer leaves that finished transaction's id on the caller's request. Payload's data loader, shared by the request and the plugin's copy of it, wrote the id back onto the original request, so a later `initTransaction(req)` joined a transaction that was already committed and every later write in the request failed. The copy now has its own data loader. Tested: 2 new tests (the id stays absent after a successful and after a refused entry; a new transaction and write on the same request succeed), MongoDB. Not tested: Postgres, which CI runs; the seal and verify paths, which build their own requests and never touch a caller's.
+- An entry written in a transaction of its own (an event recorded on a request that had none, such as a read audit) no longer leaves that finished transaction's id on the caller's request. Payload's data loader, shared by the request and the plugin's copy of it, wrote the id back onto the original request, so a later `initTransaction(req)` joined a transaction that was already committed. Depending on the adapter, later writes in the request then failed, or (seen on MongoDB) ran with no transaction around them. The copy now has its own data loader. Tested: 2 new tests, 116 in all on MongoDB and Postgres (the id stays absent after a successful and after a refused entry; a new transaction and write on the same request succeed), MongoDB. Not tested: Postgres, which CI runs; the seal and verify paths, which build their own requests and never touch a caller's.
 
 ## 0.2.0 (2026-11-25)
 

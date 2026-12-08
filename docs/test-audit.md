@@ -1,5 +1,9 @@
 # Test audit
 
+## 2026-12-07: the caller's request after an entry in its own transaction (PR 8)
+
+Promise: an entry written in a transaction of its own leaves the caller's request as it found it, so a later transaction on that request starts fresh. Covered by `test/own-transaction.test.ts` (2 tests): the id stays absent after a successful and after a refused entry, and a new transaction and write on the same request succeed. The first test fails on the code before the fix. A security review probe (kept in the ops store) also compared the caller's whole request before and after, five entries at once included: transaction id, data loader and its cache, context, locale, user and headers all stay the same. Gap left: the plugin's copy still shares the caller's `req.query`, so Payload's find can change `query.depth` on it. That predates the fix, has no transaction or access effect, and is left for a later change. Skipped: REST and GraphQL read audits, which reach the same `recordEvent` path the tests cover.
+
 ## 2026-11-24: missing vs empty list (K729)
 
 Promise: a list going from missing or null to `[]` isn't a change; gaining or losing items is; other empty values still differ. Covered by `test/changed.test.ts` (4 tests) on `changed` and `same`. Gap skipped: the stored-digest path for a hidden list field going missing to `[]`, since it uses the same empty rule in `fingerprint` and no hidden array field exists in the fixtures; adding one would mean a new collection field for one line.
