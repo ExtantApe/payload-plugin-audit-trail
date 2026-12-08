@@ -222,7 +222,9 @@ async function write(payload: Payload, o: Resolved, entry: AuditEntry, values?: 
     const chainKey = `${base.subjectCollection}:${base.subjectId}`
     // Without the change's own transaction (an event recorded with only `payload`), open one: the head and the entry go together or not at all.
     const own = req?.transactionID ? undefined : ((await payload.db.beginTransaction?.()) ?? undefined)
-    const r = own ? ({ ...(req ?? {}), payload, transactionID: own } as unknown as PayloadRequest) : req
+    // The copy gets a data loader of its own: the caller's loader is closed over the caller's request, and it writes
+    // the transaction id of whoever calls it onto that request, leaving the finished id behind after the commit.
+    const r = own ? ({ ...(req ?? {}), payload, transactionID: own, payloadDataLoader: undefined } as unknown as PayloadRequest) : req
     try {
       // Join the subject's chain: read its head, link to it, and move it only if nobody moved it meanwhile.
       let moved: { head: Awaited<ReturnType<typeof readHead>>; hash: string } | null = null
