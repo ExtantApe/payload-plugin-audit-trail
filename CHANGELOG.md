@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An entry written in a transaction of its own (an event recorded on a request that had none, such as a read audit) no longer leaves that finished transaction's id on the caller's request. Payload's data loader, shared by the request and the plugin's copy of it, wrote the id back onto the original request, so a later `initTransaction(req)` joined a transaction that was already committed and every later write in the request failed. The copy now has its own data loader. Tested: 2 new tests (the id stays absent after a successful and after a refused entry; a new transaction and write on the same request succeed), MongoDB. Not tested: Postgres, which CI runs; the seal and verify paths, which build their own requests and never touch a caller's.
+
 ## 0.2.0 (2026-11-25)
 
 - A list field going from missing or null to `[]` is no longer listed as a change. A site that added an array field to users saw an entry on each older user's first save, with nothing changed. Missing, null and an empty list now compare equal, for readable fields and for hidden fields compared as stored. Adding or removing items still counts, and an empty string, `0` or `false` still differ from missing. The hash chain is untouched: only the comparison changed. Tested: 4 new unit tests on the comparison, full suite on MongoDB. Not tested here: Postgres (CI runs it) and the reporting site's own users.
