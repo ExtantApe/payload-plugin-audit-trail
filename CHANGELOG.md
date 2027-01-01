@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 (2027-01-01)
+
+- Security release. Update to 0.2.2; nothing else to change. Some saves that changed a published record on a collection with draft autosave could go unrecorded. An autosave is now skipped only when the record's stored copy is the same after the write as before it, so every write that changes the published record gets an entry, and real draft autosaves stay unrecorded as before. Tested: 118 tests, 2 of them new, on MongoDB and Postgres; one new test fails without the change. Not tested: localized collections, globals (the plugin doesn't record them).
+
 ## 0.2.1 (2026-12-07)
 
 - An entry written in a transaction of its own (an event recorded on a request that had none, such as a read audit) no longer leaves that finished transaction's id on the caller's request. Payload's data loader, shared by the request and the plugin's copy of it, wrote the id back onto the original request, so a later `initTransaction(req)` joined a transaction that was already committed. Depending on the adapter, later writes in the request then failed, or (seen on MongoDB) ran with no transaction around them. The copy now has its own data loader. Tested: 2 new tests, 116 in all on MongoDB and Postgres (the id stays absent after a successful and after a refused entry; a new transaction and write on the same request succeed), MongoDB. Not tested: Postgres, which CI runs; the seal and verify paths, which build their own requests and never touch a caller's.

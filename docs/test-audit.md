@@ -1,5 +1,14 @@
 # Test audit
 
+## 2027-01-01: what an autosave-flagged save may skip (0.2.2)
+
+| Promise | Test |
+| --- | --- |
+| Any save that changes the stored record is recorded, whatever its draft and autosave flags say | "records every save that changes the stored record" |
+| The same for a bulk update | "records every bulk save that changes the stored record" |
+
+Not covered by the suite: localized collections, publishing one locale or all locales with the flags, and a second writer changing the record mid-save.
+
 ## 2026-12-07: the caller's request after an entry in its own transaction (PR 8)
 
 Promise: an entry written in a transaction of its own leaves the caller's request as it found it, so a later transaction on that request starts fresh. Covered by `test/own-transaction.test.ts` (2 tests): the id stays absent after a successful and after a refused entry, and a new transaction and write on the same request succeed. The first test fails on the code before the fix. A security review probe (kept in the ops store) also compared the caller's whole request before and after, five entries at once included: transaction id, data loader and its cache, context, locale, user and headers all stay the same. Gap left: the plugin's copy still shares the caller's `req.query`, so Payload's find can change `query.depth` on it. That predates the fix, has no transaction or access effect, and is left for a later change. Skipped: REST and GraphQL read audits, which reach the same `recordEvent` path the tests cover.

@@ -85,7 +85,7 @@ export default buildConfig({
 - **Keep the digest `onSeal` gives you somewhere else, and verify `from` it.** A full verify can't notice that every seal and the seal head were removed: nothing left in the database says there were any. (With the head left behind, it's a break.) A check `from` a digest you kept fails when that seal is gone.
 - **`access.values` must be at least as strict as reading the records themselves.** On a multi-site install, `access.read` must filter by site.
 - **Writes that skip Payload** (`payload.db.*`, or a database client) aren't recorded, and neither is the plugin's own bookkeeping.
-- **Drafts:** a draft autosave of a record isn't recorded; publishing and saving are, and so is any other record a hook changes during an autosave. An autosave flag on a collection without drafts, or on a non-draft save, doesn't skip anything. Restoring a version is recorded as an update with `restored version <id>` as its reason.
+- **Drafts:** a draft autosave of a record isn't recorded; publishing and saving are, and an autosave is skipped only when the record's stored copy is the same after it as before. Any other record a hook changes during an autosave is recorded too. An autosave flag on a collection without drafts, or on a non-draft save, doesn't skip anything. Restoring a version is recorded as an update with `restored version <id>` as its reason.
 
 ## Switching from your own audit log
 
