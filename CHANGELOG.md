@@ -2,7 +2,7 @@
 
 ## 0.2.2 (2027-01-01)
 
-- Security release. Update to 0.2.2; nothing else to change. Some saves that changed a published record on a collection with draft autosave could go unrecorded. An autosave is now skipped only when the record's stored copy is the same after the write as before it, so every write that changes the published record gets an entry, and real draft autosaves stay unrecorded as before. Tested: nothing yet in this change (2 new tests and the existing draft and autosave tests still to run, on MongoDB and Postgres). Not tested: localized collections, globals (the plugin doesn't record them).
+- Security release. Update to 0.2.2; nothing else to change. Some saves that changed a published record on a collection with draft autosave could go unrecorded. An autosave is now skipped only when the record's stored copy is the same after the write as before it, so every write that changes the published record gets an entry, and real draft autosaves stay unrecorded as before. Tested: 118 tests, 2 of them new, on MongoDB and Postgres; one new test fails without the change. Not tested: localized collections, globals (the plugin doesn't record them).
 
 ## 0.2.1 (2026-12-07)
 
