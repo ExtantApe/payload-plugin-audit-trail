@@ -15,6 +15,8 @@ import type {
   Plugin,
 } from 'payload'
 
+import { createHash } from 'node:crypto'
+
 import { canonical, entryHash, moveHead, readHead, SEAL_KEY, sealDigest, sealHasher, valuesHash } from './chain.js'
 
 /**
@@ -281,15 +283,29 @@ async function who(o: Resolved, req: PayloadRequest) {
 }
 
 /** Per-request sets keyed by `collection:id`: what to skip or annotate applies to that record's own operation only. */
-function skipped(req: PayloadRequest, name: 'auditTrailAutosave'): Set<string>
-function skipped(req: PayloadRequest, name: 'auditTrailRestore'): Map<string, string>
-function skipped(req: PayloadRequest, name: 'auditTrailAutosave' | 'auditTrailRestore'): Set<string> | Map<string, string> {
+function skipped(req: PayloadRequest, name: 'auditTrailAutosave' | 'auditTrailRestore'): Map<string, string> {
   req.context ??= {}
   const existing = req.context[name]
-  if (existing instanceof Set || existing instanceof Map) return existing as Set<string> | Map<string, string>
-  const made = name === 'auditTrailAutosave' ? new Set<string>() : new Map<string, string>()
+  if (existing instanceof Map) return existing as Map<string, string>
+  const made = new Map<string, string>()
   req.context[name] = made
   return made
+}
+
+/**
+ * A digest of the record's main row as the database holds it now (every field, every locale), read inside the
+ * request's transaction. Payload's draft-only save leaves that row alone and writes a version; anything else that
+ * goes through an update rewrites it, with a new `updatedAt` at least. Undefined when it can't be read.
+ */
+async function mainRowDigest(payload: Payload, slug: string, id: unknown, req: PayloadRequest): Promise<string | undefined> {
+  try {
+    const row = (await payload.db.findOne({ collection: slug, where: byId(id), req, joins: false, ...(payload.config.localization ? { locale: 'all' } : {}) } as never)) as Record<string, unknown> | null
+    if (!row) return undefined
+    const sorted = (_k: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, (v as Record<string, unknown>)[k]])) : v)
+    return createHash('sha256').update(JSON.stringify(row, sorted)).digest('hex')
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -1077,7 +1093,16 @@ export const auditTrail =
       const audit = contextOf(req)
       if (audit === false) return
       // A draft's autosave of this very record isn't recorded (publishing and saving are); keyed to the record, never the whole request.
-      if (action === 'update' && skipped(req, 'auditTrailAutosave').has(`${slug}:${String(doc.id)}`)) return
+      // Only when the write left the record's main row as it was, which is what Payload's draft-only save does; the
+      // request's flags alone don't decide it. Unreadable either side: recorded.
+      if (action === 'update') {
+        const key = `${slug}:${String(doc.id)}`
+        const before = skipped(req, 'auditTrailAutosave').get(key)
+        if (before !== undefined) {
+          skipped(req, 'auditTrailAutosave').delete(key)
+          if ((await mainRowDigest(req.payload, slug, doc.id, req)) === before) return
+        }
+      }
       const fields = action === 'delete' ? [] : changed(doc, action === 'create' ? undefined : previous, skip, unreadableIn(req.payload, slug), digests)
       if (action === 'update' && fields.length === 0) return
       const restored = action === 'update' ? (skipped(req, 'auditTrailRestore') as Map<string, string>).get?.(`${slug}:${String(doc.id)}`) : undefined
@@ -1130,8 +1155,10 @@ export const auditTrail =
             if (operation === 'login') resets.delete(req)
             if (operation === 'update' && a.id !== undefined) {
               const key = `${collection.slug}:${String(a.id)}`
-              // Only a real draft autosave: the collection autosaves drafts, it's a draft, and it's this record.
-              if (autosaves && a.draft === true && a.autosave === true) skipped(req, 'auditTrailAutosave').add(key)
+              // Only a real draft autosave can skip: the collection autosaves drafts, it's flagged as a draft autosave, it's
+              // this record, and (checked after the write) the record's main row didn't change. What the row holds now is kept for that.
+              const before = autosaves && a.draft === true && a.autosave === true ? await mainRowDigest(req.payload, collection.slug, a.id, req) : undefined
+              if (before !== undefined) skipped(req, 'auditTrailAutosave').set(key, before)
               else skipped(req, 'auditTrailAutosave').delete(key)
             }
             if (operation === 'restoreVersion' && a.id !== undefined) {

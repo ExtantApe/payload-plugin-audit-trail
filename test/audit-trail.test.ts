@@ -293,6 +293,35 @@ describe('autosave can’t hide a change', () => {
     expect(await countSb(e.id)).toBe(start + 2)
   })
 
+  it('records every save that changes the stored record', async () => {
+    const countSb = async (id: string) => (await events({ subjectId: { equals: String(id) }, subjectCollection: { equals: 'studbook-entries' } })).length
+    const published = async (id: string) => (await payload.findByID({ collection: 'studbook-entries', id, draft: false, overrideAccess: true })) as unknown as Record<string, unknown>
+    const e = await newEntry({ notes: 'a', studbookNo: 'SB-200' })
+    const start = await countSb(e.id)
+    await payload.update({ collection: 'studbook-entries', id: e.id, data: { notes: 'b', studbookNo: 'SB-201', _status: 'published' } as never, draft: true, autosave: true, overrideAccess: true } as never)
+    expect(await published(e.id)).toMatchObject({ notes: 'b', studbookNo: 'SB-201' })
+    expect(await countSb(e.id)).toBe(start + 1)
+    const entry = await latestFor(e.id)
+    expect(entry).toMatchObject({ action: 'update' })
+    expect(entry.changedFields).toEqual(expect.arrayContaining(['notes', 'studbookNo']))
+    expect(entry.values).toEqual({ studbookNo: { before: 'SB-200', after: 'SB-201' } })
+    // And again, after the first left a version behind.
+    await payload.update({ collection: 'studbook-entries', id: e.id, data: { notes: 'c', _status: 'published' } as never, draft: true, autosave: true, overrideAccess: true } as never)
+    expect(await countSb(e.id)).toBe(start + 2)
+    // A real autosave afterwards is still skipped, and leaves the published copy alone.
+    await payload.update({ collection: 'studbook-entries', id: e.id, data: { notes: 'typing' } as never, draft: true, autosave: true, overrideAccess: true } as never)
+    expect(await countSb(e.id)).toBe(start + 2)
+    expect((await published(e.id)).notes).toBe('c')
+  })
+
+  it('records every bulk save that changes the stored record', async () => {
+    const e = await newEntry({ notes: 'bulk-a', studbookNo: 'SB-300' })
+    const start = (await events({ subjectId: { equals: e.id } })).length
+    await payload.update({ collection: 'studbook-entries', where: { id: { equals: e.id } }, data: { notes: 'bulk-b', _status: 'published' } as never, draft: true, autosave: true, overrideAccess: true } as never)
+    expect((await events({ subjectId: { equals: e.id } })).length).toBe(start + 1)
+    expect((await latestFor(e.id)).changedFields).toContain('notes')
+  })
+
   it('records another record changed by a hook during a real autosave', async () => {
     const e = await newEntry({ notes: 'a' })
     const before = (await events({ subjectId: { equals: member.id } })).length

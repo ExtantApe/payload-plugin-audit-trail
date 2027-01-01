@@ -38,7 +38,7 @@ Every promise in the README, docs/decisions.md and ADR 0001, against the tests a
 | Reading the trail isn't reading values (`access.values` defaults to nobody) | the same; "shows values only to access.values…" for the admin side |
 | The trail, heads and seals refuse create, update and delete for everyone; heads and seals refuse reads | the same |
 | Drafts: autosave not recorded, publish and save are, restore recorded with its reason | "records publishing and saving…" |
-| Autosave can't hide a change (no drafts, `draft: false`, other records changed by hooks) | "autosave can't hide a change" (both tests) |
+| Autosave can't hide a change (no drafts, `draft: false`, other records changed by hooks, any save that changes the stored record, one at a time or in bulk) | "autosave can't hide a change" (four tests) |
 | Sink: named events, unknown actions refused, mapper errors fail unless `log` | "records named events…" |
 | Events outside a request open their own transaction, so a failed entry leaves the head alone | chain: "events recorded outside a request…" |
 | No fork under 40 changes at once and 10 on one record | chain: "doesn't fork…" |
@@ -123,7 +123,7 @@ Each promise in the README and ADR 0001, and the test that proves it:
 | Startup refusals (hidden, read access, secret, personal, people, missing, sign-in) | "refuses at startup to log…" |
 | Values and the trail read only with their access | "shows values only to access.values…" |
 | Autosave not recorded; restore recorded with its reason | "records publishing and saving…" |
-| Autosave skips only a real draft autosave of that record: no-drafts collections, `draft: false`, and other records changed by hooks are recorded | "autosave can’t hide a change" |
+| Autosave skips only a real draft autosave of that record, judged by whether the stored record changed: no-drafts collections, `draft: false`, other records changed by hooks, and any save that changes the stored record are recorded | "autosave can’t hide a change" |
 | Sink, unknown actions refused, mapper errors fail unless `log` | "records named events…" |
 | Retention: values cleared, entries deleted only up to a seal, nothing without arguments | "clears old values and deletes…" |
 | Chain links in order; untouched history verifies | chain: "links each record's entries…" |
