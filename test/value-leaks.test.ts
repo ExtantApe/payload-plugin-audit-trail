@@ -12,7 +12,9 @@ import { auditTrail, pruneAuditTrail, verifyAuditTrail } from '../src/index.js'
 const SECRET = 'a-made-up-app-secret-for-tests-only-0123456789'
 let testDb: TestDb
 let n = 0
-const users: CollectionConfig = { slug: 'users', auth: true, fields: [{ name: 'role', type: 'text' }] }
+const users: CollectionConfig = { slug: 'users', auth: true, fields: [{ name: 'role', type: 'text' }, { name: 'fav', type: 'relationship', relationTo: 'animals' }] }
+// Another collection a logged group links to, with a field only some may read and a link to an account.
+const breeders: CollectionConfig = { slug: 'breeders', access: { read: () => true, create: () => true }, fields: [{ name: 'name', type: 'text' }, { name: 'phone', type: 'text', access: { read: () => false } }, { name: 'contact', type: 'relationship', relationTo: 'users' }] }
 const notes: CollectionConfig = { slug: 'notes', access: { read: () => true, create: () => true, update: () => true }, fields: [{ name: 'text', type: 'text' }, { name: 'count', type: 'number' }] }
 const animals: CollectionConfig = {
   slug: 'animals',
@@ -32,10 +34,14 @@ const animals: CollectionConfig = {
         { name: 'ownerName', type: 'text' },
         { name: 'keeper', type: 'relationship', relationTo: 'users' },
         { type: 'collapsible', label: 'More', fields: [{ name: 'tucked', type: 'text', hidden: true }, { name: 'colour', type: 'text' }] },
+        { name: 'breeder', type: 'relationship', relationTo: 'breeders' },
+        { name: 'either', type: 'relationship', relationTo: ['breeders', 'notes'] },
+        { name: 'fans', type: 'join', collection: 'users', on: 'fav' } as never,
+        { name: 'nick', type: 'text', virtual: true, hooks: { afterRead: [() => 'VIRTUAL-nick'] } },
         { type: 'tabs', tabs: [{ name: 'health', fields: [{ name: 'score', type: 'number' }, { name: 'diagnosis', type: 'text', hidden: true }] }] },
       ],
     },
-    { name: 'rows', type: 'array', fields: [{ name: 'tag', type: 'text' }, { name: 'rowSecret', type: 'text', hidden: true }] },
+    { name: 'rows', type: 'array', fields: [{ name: 'tag', type: 'text' }, { name: 'rowSecret', type: 'text', hidden: true }, { name: 'ref', type: 'relationship', relationTo: 'breeders' }] },
     { name: 'parts', type: 'blocks', blocks: [{ slug: 'part', fields: [{ name: 'kind', type: 'text' }, { name: 'pin', type: 'text', custom: { encrypted: true } }] }] },
   ],
 }
@@ -47,7 +53,7 @@ async function site() {
     telemetry: false,
     typescript: { autoGenerate: false },
     db: testDb.adapter(`leaks${++n}`),
-    collections: [users, notes, animals],
+    collections: [users, notes, breeders, animals],
     plugins: [
       auditTrail({
         collections: ['notes', 'animals'],
@@ -153,6 +159,33 @@ describe('sub-fields of a logged group, array or blocks field', () => {
     expect(latest.changedFields).toContain('details')
     expect(latest.values ?? null).toBeNull()
     expect(JSON.stringify(await rawRows(p, 'audit-events'))).not.toContain('-three')
+    expect((await verifyAuditTrail(p)).ok).toBe(true)
+    await p.destroy()
+  })
+
+  it('stores links to other documents as ids only, at any depth, and leaves out joins and virtual fields', async () => {
+    const p = await site()
+    const kid = (await p.create({ collection: 'users', data: { email: 'contact-person@example.invalid', password: 'pw-made-up-long', role: 'member' } as never })) as unknown as { id: string }
+    const breeder = async (s: string) => (await p.create({ collection: 'breeders', data: { name: `BREEDER-NAME-${s}`, phone: `PHONE-${s}`, contact: kid.id } as never, overrideAccess: true })) as unknown as { id: string }
+    const b1 = await breeder('one')
+    const b2 = await breeder('two')
+    const a = (await p.create({ collection: 'animals', data: { details: { weight: 1, breeder: b1.id, either: { relationTo: 'breeders', value: b1.id } }, rows: [{ tag: 't1', ref: b1.id }], parts: [{ blockType: 'part', kind: 'kind-one' }] } as never, overrideAccess: true })) as unknown as { id: string }
+    await p.update({ collection: 'users', id: kid.id, data: { fav: a.id } as never, overrideAccess: true })
+    // Saved with Payload's default depth, so the saved copies carry the linked documents in full.
+    await p.update({ collection: 'animals', id: a.id, data: { details: { weight: 2, breeder: b2.id, either: { relationTo: 'breeders', value: b2.id } }, rows: [{ tag: 't2', ref: b2.id }], parts: [{ blockType: 'part', kind: 'kind-two' }] } as never, overrideAccess: true })
+    const e = (await rawRows(p, 'audit-events')).filter((x) => x.subjectCollection === 'animals' && x.values).at(-1)!
+    const text = JSON.stringify(e.values)
+    for (const off of ['BREEDER-NAME', 'PHONE-', 'contact-person', 'VIRTUAL-', '"fans"', '"nick"', '"contact"']) expect(text).not.toContain(off)
+    const same = (x: unknown, id: unknown) => expect(String(x)).toBe(String(id))
+    same(e.values.details.after.breeder, b2.id)
+    same(e.values.details.before.breeder, b1.id)
+    expect(e.values.details.after.either.relationTo).toBe('breeders')
+    same(e.values.details.after.either.value, b2.id)
+    same(e.values.rows.after[0].ref, b2.id)
+    expect(e.values.rows.after[0].tag).toBe('t2')
+    // Rows keep their allowed sub-fields, whatever their number.
+    expect(e.values.parts.after[0]).toMatchObject({ blockType: 'part', kind: 'kind-two' })
+    expect(e.values.parts.before[0]).toMatchObject({ blockType: 'part', kind: 'kind-one' })
     expect((await verifyAuditTrail(p)).ok).toBe(true)
     await p.destroy()
   })

@@ -168,11 +168,10 @@ export const changed = (doc: Record<string, unknown>, previous: Record<string, u
   return [...new Set(fields)].sort()
 }
 
-const idOf = (v: unknown) => (v && typeof v === 'object' && 'id' in v ? (v as { id: unknown }).id : v)
 
-/** A value as stored: JSON, ids for relationships, and marked truncated past the cap. */
+/** A value as stored: JSON (built by `loggable`, so relationships are already ids), marked truncated past the cap. */
 function stored(value: unknown, max: number): unknown {
-  const plain = Array.isArray(value) ? value.map((v) => (isObject(v) && 'id' in v && Object.keys(v).length > 2 ? idOf(v) : v)) : isObject(value) && 'id' in value && 'createdAt' in value ? idOf(value) : value
+  const plain = value
   const text = JSON.stringify(plain ?? null)
   return Buffer.byteLength(text) > max ? { truncated: true, bytes: Buffer.byteLength(text) } : (plain ?? null)
 }
@@ -1055,24 +1054,55 @@ function trailCollection(o: Resolved, opts: AuditTrailOptions): CollectionConfig
 type AnyField = Field & { name?: string; type: string; hidden?: boolean; access?: { read?: unknown }; custom?: Record<string, unknown>; relationTo?: string | string[]; fields?: Field[] }
 
 /** The parts of a field (or a tab) the value log's walk reads. Loose on purpose: sanitized configs vary by Payload version. */
-type Container = { name?: string; type?: string; hidden?: boolean; admin?: { hidden?: boolean }; access?: { read?: unknown }; custom?: Record<string, unknown>; relationTo?: string | string[]; fields?: Field[]; tabs?: (Container & { fields: Field[] })[]; blocks?: { slug: string; fields: Field[] }[]; blockReferences?: (string | { slug: string; fields: Field[] })[] }
+type Container = { name?: string; type?: string; hidden?: boolean; virtual?: unknown; hasMany?: boolean; admin?: { hidden?: boolean }; access?: { read?: unknown }; custom?: Record<string, unknown>; relationTo?: string | string[]; fields?: Field[]; tabs?: (Container & { fields: Field[] })[]; blocks?: { slug: string; fields: Field[] }[]; blockReferences?: (string | { slug: string; fields: Field[] })[] }
 
 /** What the startup check refuses for a named field, applied to a sub-field at `path` (dotted, from the top-level field). */
 function offLimits(f: Container, slug: string, path: string, o: Pick<Resolved, 'users' | 'personal' | 'allowPeople'>) {
   if (f.hidden || f.admin?.hidden || f.access?.read || f.custom?.secret || f.custom?.encrypted) return true
+  // Joins and virtual fields aren't this record's stored data: they read other documents.
+  if (f.type === 'join' || f.virtual) return true
   if (o.personal.includes(String(f.name)) || o.personal.includes(`${slug}.${path}`)) return true
   const targets = ([] as string[]).concat((f.relationTo as string | string[] | undefined) ?? [])
   return (f.type === 'relationship' || f.type === 'upload') && targets.includes(o.users) && !o.allowPeople.includes(`${slug}.${path}`)
 }
 
+/** Field types whose value is copied as it is: the record's own data, with nothing read from another document. */
+const PLAIN = new Set(['text', 'textarea', 'email', 'code', 'number', 'checkbox', 'date', 'select', 'radio', 'point', 'json'])
+const isId = (v: unknown) => typeof v === 'string' || typeof v === 'number'
+
+/** One relationship value as ids only: a plain id, a populated document's id, or `{ relationTo, value }` with an id. Anything else is null. */
+function idOnly(v: unknown): unknown {
+  if (isId(v)) return v
+  if (isObject(v) && typeof v.relationTo === 'string' && 'value' in v) {
+    const inner = isObject(v.value) ? v.value.id : v.value
+    return isId(inner) ? { relationTo: v.relationTo, value: inner } : null
+  }
+  if (isObject(v) && isId(v.id)) return v.id
+  return null
+}
+
 /**
- * A copy of a group's, tab's or row's data with only the sub-fields the value log may hold. Anything the fields
- * don't describe is left out too, apart from a row's own `id`, `blockType` and `blockName`.
+ * Rich text as stored, with every document it links to (an upload, a relationship, an internal link) cut back to
+ * its id. A populated document is recognized by `relationTo` beside it, or by its own `id` with a timestamp.
  */
-function cleanObject(value: unknown, fields: Field[], slug: string, path: string, o: Resolved, blocks: Map<string, Field[]>, row: boolean): unknown {
-  if (!isObject(value)) return value
+function richTextIds(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(richTextIds)
+  if (!isObject(v)) return v
+  if ('id' in v && ('createdAt' in v || 'updatedAt' in v)) return isId(v.id) ? v.id : null
   const out: Record<string, unknown> = {}
-  if (row) for (const k of ['id', 'blockType', 'blockName']) if (k in value) out[k] = value[k]
+  for (const [k, inner] of Object.entries(v)) out[k] = k === 'value' && typeof v.relationTo === 'string' && isObject(inner) ? (isId(inner.id) ? inner.id : null) : richTextIds(inner)
+  return out
+}
+
+/**
+ * Builds a group's, tab's or row's stored value by copying only what the value log may hold, field by field from
+ * the config. Nothing the fields don't describe is copied, apart from a row's own `id`, `blockType` and `blockName`.
+ */
+function buildObject(value: unknown, fields: Field[], slug: string, path: string, o: Resolved, blocks: Map<string, Field[]>, row: boolean): unknown {
+  if (value === null || value === undefined) return value
+  if (!isObject(value)) return null
+  const out: Record<string, unknown> = {}
+  if (row) for (const k of ['id', 'blockType', 'blockName']) if (isId(value[k])) out[k] = value[k]
   const walk = (list: Field[]) => {
     for (const raw of list) {
       const f = raw as unknown as Container
@@ -1080,7 +1110,7 @@ function cleanObject(value: unknown, fields: Field[], slug: string, path: string
         for (const tab of f.tabs ?? []) {
           if (tab.name) {
             const p = `${path}.${tab.name}`
-            if (!offLimits(tab, slug, p, o) && tab.name in value) out[tab.name] = cleanObject(value[tab.name], tab.fields, slug, p, o, blocks, false)
+            if (!offLimits(tab, slug, p, o) && tab.name in value) out[tab.name] = buildObject(value[tab.name], tab.fields, slug, p, o, blocks, false)
           } else walk(tab.fields)
         }
         continue
@@ -1094,41 +1124,52 @@ function cleanObject(value: unknown, fields: Field[], slug: string, path: string
       if (row && name === 'id') continue
       const p = `${path}.${name}`
       if (offLimits(f, slug, p, o) || !(name in value)) continue
-      out[name] = cleanValue(f, value[name], slug, p, o, blocks)
+      const built = buildValue(f, value[name], slug, p, o, blocks)
+      if (built !== undefined) out[name] = built
     }
   }
   walk(fields)
   return out
 }
 
-function cleanValue(f: Container, value: unknown, slug: string, path: string, o: Resolved, blocks: Map<string, Field[]>): unknown {
-  if (f.type === 'group' && f.fields) return cleanObject(value, f.fields, slug, path, o, blocks, false)
-  if (f.type === 'array' && f.fields) return Array.isArray(value) ? value.map((r) => cleanObject(r, f.fields!, slug, path, o, blocks, true)) : value
-  if (f.type === 'blocks') {
-    const own = new Map(blocks)
-    for (const b of [...(f.blocks ?? []), ...(f.blockReferences ?? [])]) if (typeof b === 'object') own.set(b.slug, b.fields)
-    return Array.isArray(value)
-      ? value.map((r) => {
-          const fields = isObject(r) ? own.get(String(r.blockType)) : undefined
-          // A block the config doesn't describe keeps only its id and type.
-          return cleanObject(r, fields ?? [], slug, path, o, blocks, true)
-        })
-      : value
+/** A field's stored value, copied by type. Undefined for a type the value log doesn't know, which is then left out. */
+function buildValue(f: Container, value: unknown, slug: string, path: string, o: Resolved, blocks: Map<string, Field[]>): unknown {
+  if (value === null || value === undefined) return value
+  switch (f.type) {
+    case 'group':
+      return f.fields ? buildObject(value, f.fields, slug, path, o, blocks, false) : undefined
+    case 'array':
+      return Array.isArray(value) ? value.map((r) => buildObject(r, f.fields ?? [], slug, path, o, blocks, true)) : null
+    case 'blocks': {
+      const own = new Map(blocks)
+      for (const b of [...(f.blocks ?? []), ...(f.blockReferences ?? [])]) if (typeof b === 'object') own.set(b.slug, b.fields)
+      // A block the config doesn't describe keeps only its id and type.
+      return Array.isArray(value) ? value.map((r) => buildObject(r, (isObject(r) && own.get(String(r.blockType))) || [], slug, path, o, blocks, true)) : null
+    }
+    case 'relationship':
+    case 'upload':
+      return Array.isArray(value) ? value.map(idOnly) : idOnly(value)
+    case 'richText':
+      return richTextIds(value)
+    default:
+      return f.type && PLAIN.has(f.type) ? value : undefined
   }
-  return value
 }
 
 /**
- * A logged field's value with every sub-field the startup check would refuse left out (hidden, read-restricted,
- * secret or encrypted, personal, or a link to people not allowed), at any depth, from the built config, so fields
- * other plugins add count too. Not ok when the field can't be found: then nothing is logged for it.
+ * A logged field's value, built by copying only what the value log may hold: every sub-field the startup check
+ * would refuse is left out (hidden, read-restricted, secret or encrypted, personal, or a link to people not
+ * allowed), joins and virtual fields too, and every relationship is stored as ids, at any depth. From the built
+ * config, so fields other plugins add count too. Not ok when the field can't be found or can't be stored: then
+ * nothing is logged for it.
  */
 function loggable(payload: Payload, o: Resolved, slug: string, name: string, value: unknown): { ok: boolean; value?: unknown } {
   const config = payload.collections?.[slug as never]?.config as { fields?: Field[] } | undefined
   const field = (config?.fields as unknown as Container[] | undefined)?.find((f) => f.name === name)
-  if (!field) return { ok: false }
+  if (!field || field.type === 'join' || field.virtual) return { ok: false }
   const blocks = new Map(((payload.config as { blocks?: { slug: string; fields: Field[] }[] }).blocks ?? []).map((b) => [b.slug, b.fields]))
-  return { ok: true, value: cleanValue(field, value, slug, name, o, blocks) }
+  const value_ = buildValue(field, value, slug, name, o, blocks)
+  return value_ === undefined && value !== undefined ? { ok: false } : { ok: true, value: value_ }
 }
 
 /** Refuses at startup any value field that could hold a secret or a person's details. */
