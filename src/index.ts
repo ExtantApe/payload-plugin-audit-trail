@@ -17,6 +17,7 @@ import type {
 
 import { createHash, randomBytes } from 'node:crypto'
 
+import { richTextValue } from './richtext.js'
 import { canonical, entryHash, moveHead, readHead, SEAL_KEY, sealDigest, sealHasher, valuesHash } from './chain.js'
 
 /**
@@ -1082,19 +1083,6 @@ function idOnly(v: unknown): unknown {
 }
 
 /**
- * Rich text as stored, with every document it links to (an upload, a relationship, an internal link) cut back to
- * its id. A populated document is recognized by `relationTo` beside it, or by its own `id` with a timestamp.
- */
-function richTextIds(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(richTextIds)
-  if (!isObject(v)) return v
-  if ('id' in v && ('createdAt' in v || 'updatedAt' in v)) return isId(v.id) ? v.id : null
-  const out: Record<string, unknown> = {}
-  for (const [k, inner] of Object.entries(v)) out[k] = k === 'value' && typeof v.relationTo === 'string' && isObject(inner) ? (isId(inner.id) ? inner.id : null) : richTextIds(inner)
-  return out
-}
-
-/**
  * Builds a group's, tab's or row's stored value by copying only what the value log may hold, field by field from
  * the config. Nothing the fields don't describe is copied, apart from a row's own `id`, `blockType` and `blockName`.
  */
@@ -1150,7 +1138,7 @@ function buildValue(f: Container, value: unknown, slug: string, path: string, o:
     case 'upload':
       return Array.isArray(value) ? value.map(idOnly) : idOnly(value)
     case 'richText':
-      return richTextIds(value)
+      return richTextValue(value, { users: o.users, allowPeople: o.allowPeople.includes(`${slug}.${path}`) })
     default:
       return f.type && PLAIN.has(f.type) ? value : undefined
   }
