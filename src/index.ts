@@ -15,8 +15,9 @@ import type {
   Plugin,
 } from 'payload'
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
+import { richTextValue } from './richtext.js'
 import { canonical, entryHash, moveHead, readHead, SEAL_KEY, sealDigest, sealHasher, valuesHash } from './chain.js'
 
 /**
@@ -101,12 +102,20 @@ type Resolved = Required<Pick<AuditTrailOptions, 'slug' | 'users' | 'onWriteErro
   values: Record<string, string[]>
   via?: AuditTrailOptions['via']
   extra?: AuditTrailOptions['extra']
+  /** From `personal` and `allowPeople`, for the sub-fields of a logged group, array or blocks field. */
+  personal: string[]
+  allowPeople: string[]
 }
 
 /** Never listed, even by name (auth internals and timestamps). */
 const AUTH_INTERNALS = ['hash', 'salt', 'sessions', 'resetPasswordToken', 'resetPasswordExpiration', 'loginAttempts', 'lockUntil', '_verified', '_verificationToken', 'apiKey', 'apiKeyIndex', 'enableAPIKey', 'password']
 const ALWAYS_IGNORED = [...AUTH_INTERNALS, 'updatedAt', 'createdAt', 'id']
 const nobody = () => false
+/** The key of the salt inside stored values. */
+const SALT = '_salt'
+/** Set on the plugin's own reads, which need the salt to recompute `valuesHash`. Context can't be set from REST or GraphQL. */
+const RAW_FLAG = 'auditTrailRaw'
+const RAW = { [RAW_FLAG]: true }
 
 const optionsOf = (payload: Payload): Resolved => {
   const o = payload.config.custom?.auditTrail as Resolved | undefined
@@ -160,11 +169,10 @@ export const changed = (doc: Record<string, unknown>, previous: Record<string, u
   return [...new Set(fields)].sort()
 }
 
-const idOf = (v: unknown) => (v && typeof v === 'object' && 'id' in v ? (v as { id: unknown }).id : v)
 
-/** A value as stored: JSON, ids for relationships, and marked truncated past the cap. */
+/** A value as stored: JSON (built by `loggable`, so relationships are already ids), marked truncated past the cap. */
 function stored(value: unknown, max: number): unknown {
-  const plain = Array.isArray(value) ? value.map((v) => (isObject(v) && 'id' in v && Object.keys(v).length > 2 ? idOf(v) : v)) : isObject(value) && 'id' in value && 'createdAt' in value ? idOf(value) : value
+  const plain = value
   const text = JSON.stringify(plain ?? null)
   return Buffer.byteLength(text) > max ? { truncated: true, bytes: Buffer.byteLength(text) } : (plain ?? null)
 }
@@ -218,6 +226,10 @@ async function write(payload: Payload, o: Resolved, entry: AuditEntry, values?: 
     reason: entry.reason ?? null,
   }
   const hasValues = Boolean(values && Object.keys(values).length)
+  // A random salt stored inside the values, behind `access.values`, and cleared with them: without it a trail reader
+  // could guess a short value and check the guess against `valuesHash` or the entry's own hash. `_` names are never
+  // logged fields (they're never listed as changed), so it can't collide with one.
+  const salted = hasValues ? { ...values, [SALT]: randomBytes(16).toString('hex') } : undefined
   try {
     if (!o.actions.includes(entry.action)) throw new Error(`audit-trail: "${entry.action}" isn't an action this site records.`)
     if (!o.origins.includes(String(base.origin))) throw new Error(`audit-trail: "${String(base.origin)}" isn't an origin this site records.`)
@@ -236,11 +248,11 @@ async function write(payload: Payload, o: Resolved, entry: AuditEntry, values?: 
         const seq = (head?.seq ?? 0) + 1
         const prevHash = head?.hash ?? null
         const prevAt = head?.at ? new Date(head.at).toISOString() : null
-        const vh = hasValues ? valuesHash(values) : null
+        const vh = salted ? valuesHash(salted) : null
         const hash = entryHash({ ...base, chainKey, seq, prevHash, prevAt, extra, valuesHash: vh })
         if (!(await moveHead(payload, o.heads, chainKey, head, { hash, seq, at: base.at }, r))) continue
         moved = { head, hash }
-        const data = { ...base, ...(base.via ? {} : { via: undefined }), ...extra, chainKey, seq, prevHash, prevAt, hash, ...(hasValues ? { values, valuesHash: vh } : {}) }
+        const data = { ...base, ...(base.via ? {} : { via: undefined }), ...extra, chainKey, seq, prevHash, prevAt, hash, ...(salted ? { values: salted, valuesHash: vh } : {}) }
         if (o.onWriteError === 'log') {
           // A Payload operation that fails rolls back the whole transaction it's in, the change included, while
           // this mode reports success. Written through the adapter instead, a failed entry can't undo the change.
@@ -421,7 +433,7 @@ type Entry = Record<string, any> & { id: string | number; at: string; hash: stri
 type Seal = { id: string | number; kind: 'seal' | 'checkpoint' | 'adoption'; seq: number; prevDigest?: string | null; digest: string; fromAt?: string | null; upTo: string; count: number; pins?: string[] | null }
 
 const allSorted = async (payload: Payload, slug: string, where: Record<string, unknown> = {}, sort: string[] = ['at', 'id'], req?: PayloadRequest) =>
-  (await payload.find({ collection: slug as never, where: where as never, sort, limit: 0, pagination: false, depth: 0, overrideAccess: true, showHiddenFields: true, ...(req ? { req } : {}) })).docs as unknown as Record<string, any>[]
+  (await payload.find({ collection: slug as never, where: where as never, sort, limit: 0, pagination: false, depth: 0, overrideAccess: true, showHiddenFields: true, context: RAW, ...(req ? { req } : {}) })).docs as unknown as Record<string, any>[]
 
 /** Writes a seal (or checkpoint) and moves the seal head conditionally, in one transaction when there is one. Null when another seal won. */
 async function writeSeal(payload: Payload, o: Resolved, build: (last: Seal | null, req?: PayloadRequest) => Promise<Omit<Seal, 'id' | 'seq' | 'prevDigest'> | null>) {
@@ -696,7 +708,7 @@ export async function verifyAuditTrail(payload: Payload, args: VerifyArgs = {}):
   const find = async (at: string, slug: string, where: Record<string, unknown>, sort: string[], limit: number) => {
     let docs: unknown
     try {
-      docs = (await payload.find({ collection: slug as never, where: where as never, sort, limit, pagination: false, depth: 0, overrideAccess: true, showHiddenFields: true })).docs
+      docs = (await payload.find({ collection: slug as never, where: where as never, sort, limit, pagination: false, depth: 0, overrideAccess: true, showHiddenFields: true, context: RAW })).docs
     } catch (error) {
       // The name only: a message can carry details of the query.
       throw new Stop(at, `the trail couldn't be read here (${(error as Error | undefined)?.name ?? typeof error}), so nothing past this point was checked`, false)
@@ -1016,14 +1028,22 @@ function trailCollection(o: Resolved, opts: AuditTrailOptions): CollectionConfig
       { name: 'origin', type: 'select', required: true, options: o.origins.map((v) => ({ label: v, value: v })) },
       { name: 'changedFields', type: 'text', hasMany: true },
       { name: 'reason', type: 'textarea' },
-      { name: 'values', type: 'json', access: { read: opts.access?.values ?? nobody, create: nobody, update: nobody }, admin: { description: 'Old and new values of the fields this site logs. Never personal details.' } },
+      {
+        name: 'values',
+        type: 'json',
+        access: { read: opts.access?.values ?? nobody, create: nobody, update: nobody },
+        admin: { description: 'Old and new values of the fields this site logs. Never personal details.' },
+        // The salt stays in the database: only the plugin's own reads (verify, adoption) get it back.
+        hooks: { afterRead: [({ value, context }) => (isObject(value) && SALT in value && context?.[RAW_FLAG] !== true ? Object.fromEntries(Object.entries(value).filter(([k]) => k !== SALT)) : value)] },
+      },
       // The chain: this record's chain, its place in it, the previous entry's hash and this one's.
       { name: 'chainKey', type: 'text', index: true, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'seq', type: 'number', index: true, admin: { readOnly: true, position: 'sidebar' } },
       { name: 'prevHash', type: 'text', admin: { readOnly: true, position: 'sidebar' } },
       { name: 'prevAt', type: 'date', admin: { hidden: true } },
       { name: 'hash', type: 'text', index: true, admin: { readOnly: true, position: 'sidebar' } },
-      { name: 'valuesHash', type: 'text', admin: { hidden: true } },
+      // Readable only with the values: an unsalted hash (entries from before 0.2.3) can be checked against guesses.
+      { name: 'valuesHash', type: 'text', access: { read: opts.access?.values ?? nobody, create: nobody, update: nobody }, admin: { hidden: true } },
       ...(opts.extraFields ?? []),
     ],
     // Verify reads each record's chain in order, a page at a time.
@@ -1033,6 +1053,112 @@ function trailCollection(o: Resolved, opts: AuditTrailOptions): CollectionConfig
 }
 
 type AnyField = Field & { name?: string; type: string; hidden?: boolean; access?: { read?: unknown }; custom?: Record<string, unknown>; relationTo?: string | string[]; fields?: Field[] }
+
+/** The parts of a field (or a tab) the value log's walk reads. Loose on purpose: sanitized configs vary by Payload version. */
+type Container = { name?: string; type?: string; hidden?: boolean; virtual?: unknown; hasMany?: boolean; admin?: { hidden?: boolean }; access?: { read?: unknown }; custom?: Record<string, unknown>; relationTo?: string | string[]; fields?: Field[]; tabs?: (Container & { fields: Field[] })[]; blocks?: { slug: string; fields: Field[] }[]; blockReferences?: (string | { slug: string; fields: Field[] })[] }
+
+/** What the startup check refuses for a named field, applied to a sub-field at `path` (dotted, from the top-level field). */
+function offLimits(f: Container, slug: string, path: string, o: Pick<Resolved, 'users' | 'personal' | 'allowPeople'>) {
+  if (f.hidden || f.admin?.hidden || f.access?.read || f.custom?.secret || f.custom?.encrypted) return true
+  // Joins and virtual fields aren't this record's stored data: they read other documents.
+  if (f.type === 'join' || f.virtual) return true
+  if (o.personal.includes(String(f.name)) || o.personal.includes(`${slug}.${path}`)) return true
+  const targets = ([] as string[]).concat((f.relationTo as string | string[] | undefined) ?? [])
+  return (f.type === 'relationship' || f.type === 'upload') && targets.includes(o.users) && !o.allowPeople.includes(`${slug}.${path}`)
+}
+
+/** Field types whose value is copied as it is: the record's own data, with nothing read from another document. */
+const PLAIN = new Set(['text', 'textarea', 'email', 'code', 'number', 'checkbox', 'date', 'select', 'radio', 'point', 'json'])
+const isId = (v: unknown) => typeof v === 'string' || typeof v === 'number'
+
+/** One relationship value as ids only: a plain id, a populated document's id, or `{ relationTo, value }` with an id. Anything else is null. */
+function idOnly(v: unknown): unknown {
+  if (isId(v)) return v
+  if (isObject(v) && typeof v.relationTo === 'string' && 'value' in v) {
+    const inner = isObject(v.value) ? v.value.id : v.value
+    return isId(inner) ? { relationTo: v.relationTo, value: inner } : null
+  }
+  if (isObject(v) && isId(v.id)) return v.id
+  return null
+}
+
+/**
+ * Builds a group's, tab's or row's stored value by copying only what the value log may hold, field by field from
+ * the config. Nothing the fields don't describe is copied, apart from a row's own `id`, `blockType` and `blockName`.
+ */
+function buildObject(value: unknown, fields: Field[], slug: string, path: string, o: Resolved, blocks: Map<string, Field[]>, row: boolean): unknown {
+  if (value === null || value === undefined) return value
+  if (!isObject(value)) return null
+  const out: Record<string, unknown> = {}
+  if (row) for (const k of ['id', 'blockType', 'blockName']) if (isId(value[k])) out[k] = value[k]
+  const walk = (list: Field[]) => {
+    for (const raw of list) {
+      const f = raw as unknown as Container
+      if (f.type === 'tabs') {
+        for (const tab of f.tabs ?? []) {
+          if (tab.name) {
+            const p = `${path}.${tab.name}`
+            if (!offLimits(tab, slug, p, o) && tab.name in value) out[tab.name] = buildObject(value[tab.name], tab.fields, slug, p, o, blocks, false)
+          } else walk(tab.fields)
+        }
+        continue
+      }
+      if (!f.name) {
+        // Rows, collapsibles and unnamed groups keep their fields at this level.
+        if (f.fields) walk(f.fields)
+        continue
+      }
+      const name = String(f.name)
+      if (row && name === 'id') continue
+      const p = `${path}.${name}`
+      if (offLimits(f, slug, p, o) || !(name in value)) continue
+      const built = buildValue(f, value[name], slug, p, o, blocks)
+      if (built !== undefined) out[name] = built
+    }
+  }
+  walk(fields)
+  return out
+}
+
+/** A field's stored value, copied by type. Undefined for a type the value log doesn't know, which is then left out. */
+function buildValue(f: Container, value: unknown, slug: string, path: string, o: Resolved, blocks: Map<string, Field[]>): unknown {
+  if (value === null || value === undefined) return value
+  switch (f.type) {
+    case 'group':
+      return f.fields ? buildObject(value, f.fields, slug, path, o, blocks, false) : undefined
+    case 'array':
+      return Array.isArray(value) ? value.map((r) => buildObject(r, f.fields ?? [], slug, path, o, blocks, true)) : null
+    case 'blocks': {
+      const own = new Map(blocks)
+      for (const b of [...(f.blocks ?? []), ...(f.blockReferences ?? [])]) if (typeof b === 'object') own.set(b.slug, b.fields)
+      // A block the config doesn't describe keeps only its id and type.
+      return Array.isArray(value) ? value.map((r) => buildObject(r, (isObject(r) && own.get(String(r.blockType))) || [], slug, path, o, blocks, true)) : null
+    }
+    case 'relationship':
+    case 'upload':
+      return Array.isArray(value) ? value.map(idOnly) : idOnly(value)
+    case 'richText':
+      return richTextValue(value, { users: o.users, allowPeople: o.allowPeople.includes(`${slug}.${path}`) })
+    default:
+      return f.type && PLAIN.has(f.type) ? value : undefined
+  }
+}
+
+/**
+ * A logged field's value, built by copying only what the value log may hold: every sub-field the startup check
+ * would refuse is left out (hidden, read-restricted, secret or encrypted, personal, or a link to people not
+ * allowed), joins and virtual fields too, and every relationship is stored as ids, at any depth. From the built
+ * config, so fields other plugins add count too. Not ok when the field can't be found or can't be stored: then
+ * nothing is logged for it.
+ */
+function loggable(payload: Payload, o: Resolved, slug: string, name: string, value: unknown): { ok: boolean; value?: unknown } {
+  const config = payload.collections?.[slug as never]?.config as { fields?: Field[] } | undefined
+  const field = (config?.fields as unknown as Container[] | undefined)?.find((f) => f.name === name)
+  if (!field || field.type === 'join' || field.virtual) return { ok: false }
+  const blocks = new Map(((payload.config as { blocks?: { slug: string; fields: Field[] }[] }).blocks ?? []).map((b) => [b.slug, b.fields]))
+  const value_ = buildValue(field, value, slug, name, o, blocks)
+  return value_ === undefined && value !== undefined ? { ok: false } : { ok: true, value: value_ }
+}
 
 /** Refuses at startup any value field that could hold a secret or a person's details. */
 function checkValueFields(config: Config, o: Resolved, opts: AuditTrailOptions) {
@@ -1076,6 +1202,8 @@ export const auditTrail =
       values: opts.values ?? {},
       via: opts.via,
       extra: opts.extra,
+      personal: [...(opts.personal ?? [])],
+      allowPeople: [...(opts.allowPeople ?? [])],
       heads: `${opts.slug ?? 'audit-events'}-heads`,
       seals: `${opts.slug ?? 'audit-events'}-seals`,
       sealEveryHours: opts.sealEveryHours ?? 24,
@@ -1108,7 +1236,13 @@ export const auditTrail =
       const restored = action === 'update' ? (skipped(req, 'auditTrailRestore') as Map<string, string>).get?.(`${slug}:${String(doc.id)}`) : undefined
       const { actor, via } = await who(o, req)
       const names = action === 'update' ? (o.values[slug] ?? []).filter((n) => fields.includes(n)) : []
-      const values = names.length ? Object.fromEntries(names.map((n) => [n, { before: stored(previous?.[n], o.valueMaxBytes), after: stored(doc[n], o.valueMaxBytes) }])) : undefined
+      // Sub-fields the value log may not hold are left out of both sides; a field whose change was only in those logs nothing.
+      const logged = names.flatMap((n) => {
+        const before = loggable(req.payload, o, slug, n, previous?.[n])
+        const after = loggable(req.payload, o, slug, n, doc[n])
+        return before.ok && after.ok && !same(before.value, after.value) ? [[n, { before: stored(before.value, o.valueMaxBytes), after: stored(after.value, o.valueMaxBytes) }] as const] : []
+      })
+      const values = logged.length ? Object.fromEntries(logged) : undefined
       await write(
         req.payload,
         o,

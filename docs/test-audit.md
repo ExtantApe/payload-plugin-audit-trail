@@ -1,5 +1,17 @@
 # Test audit
 
+## 2027-01-01: value leaks (0.2.3, AT-2 and AT-3)
+
+| Promise | Test |
+| --- | --- |
+| A trail-only reader can't read or query `valuesHash`, and can't test guesses against it or the entry hash, before or after values are cleared | "can’t read valuesHash, and can’t check guesses…" |
+| Entries in the 0.2.2 format still verify, and their `valuesHash` is hidden from trail readers | "an entry written before the salt still verifies…" |
+| Sub-fields the top-level rules refuse are never stored in values, at any depth; the config still starts | "starts as before, and leaves out every sub-field…" |
+| Links inside a logged field are ids only; joins and virtual fields are left out; rows keep their allowed sub-fields | "stores links to other documents as ids only…" |
+| Rich text keeps text and structure, and only ids and link settings from nodes, Lexical and Slate | `test/richtext.test.ts` (3) |
+
+The value-leak tests fail on 0.2.2. Gaps skipped: rich text through a real editor (the copy function is tested directly with hand-made JSON), uploads (same path as relationships), blocks by reference and localized sub-fields (same walk, no fixture), GraphQL (same field access as the Local API with `overrideAccess: false`).
+
 ## 2027-01-01: what an autosave-flagged save may skip (0.2.2)
 
 | Promise | Test |

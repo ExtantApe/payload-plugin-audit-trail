@@ -19,7 +19,7 @@ const valuesHashOf = (values: unknown) => valuesHash(values)
 const CHAIN_FIELDS = new Set(['id', 'chainKey', 'seq', 'prevHash', 'prevAt', 'hash', 'values'])
 const adoptedHash = (e: Record<string, unknown>) => valuesHash(Object.fromEntries(Object.entries(e).filter(([k]) => !CHAIN_FIELDS.has(k))))
 const allSorted = async (payload: Payload, slug: string, where: Record<string, unknown> = {}, sort: string[] = ['at', 'id']) =>
-  (await payload.find({ collection: slug as never, where: where as never, sort, limit: 0, pagination: false, depth: 0, overrideAccess: true, showHiddenFields: true })).docs as unknown as Record<string, any>[]
+  (await payload.find({ collection: slug as never, where: where as never, sort, limit: 0, pagination: false, depth: 0, overrideAccess: true, showHiddenFields: true, context: { auditTrailRaw: true } })).docs as unknown as Record<string, any>[]
 
 export async function legacyVerify(payload: Payload, args: { since?: Date; now?: Date } = {}): Promise<LegacyResult> {
   const o = optionsOf(payload)
